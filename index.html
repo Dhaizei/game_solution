@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>900071 关卡复刻</title>
+    <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -26,6 +27,14 @@
         <section class="play-area">
           <div class="board-toolbar">
             <div id="status-text" class="status-text"></div>
+            <div class="projection-toggles">
+              <button class="projection-button is-active" data-projection="flat" type="button">
+                纯2D
+              </button>
+              <button class="projection-button" data-projection="stack" type="button">
+                立体3D
+              </button>
+            </div>
             <div class="debug-toggles">
               <button class="mode-button is-active" data-mode="normal" type="button">
                 普通视图
@@ -43,57 +52,70 @@
           </div>
           <div id="board-frame" class="board-frame">
             <div id="board" class="board"></div>
-          </div>
-          <div class="lower-zones">
-            <section class="tray-section">
-              <div class="section-heading">
-                <h2>暂存区</h2>
-                <p>“移出 3 张” 会把卡牌移到这里，点击可放回槽位。</p>
+            <aside class="board-side-panel">
+              <div id="board-replay-hud" class="board-replay-hud is-hidden">
+                <div class="board-replay-copy">
+                  <span id="board-replay-step">0/0</span>
+                  <strong id="board-replay-next">先自动求解</strong>
+                </div>
+                <div class="board-replay-actions">
+                  <button id="board-replay-prev-button" type="button">上一步</button>
+                  <button id="board-replay-next-button" type="button">下一步</button>
+                </div>
               </div>
-              <div id="stash" class="card-row stash-row"></div>
-            </section>
-            <section class="tray-section">
-              <div class="section-heading">
-                <h2>7 格槽位</h2>
-                <p id="slot-caption">凑齐 3 个相同花色会自动消除。</p>
+
+              <div class="lower-zones">
+                <section class="tray-section">
+                  <div class="section-heading">
+                    <h2>7 格槽位</h2>
+                    <p id="slot-caption">凑齐 3 个相同花色会自动消除。</p>
+                  </div>
+                  <div id="slot" class="card-row slot-row"></div>
+                </section>
+                <section class="tray-section">
+                  <div class="section-heading">
+                    <h2>暂存区</h2>
+                    <p>“移出 3 张” 会把卡牌移到这里，点击可放回槽位。</p>
+                  </div>
+                  <div id="stash" class="card-row stash-row"></div>
+                </section>
               </div>
-              <div id="slot" class="card-row slot-row"></div>
-            </section>
+
+              <section class="panel board-tools-panel">
+                <h2>道具</h2>
+                <div class="powerups">
+                  <button id="undo-button" type="button">撤回</button>
+                  <button id="remove-three-button" type="button">移出 3 张</button>
+                  <button id="shuffle-button" type="button">洗牌</button>
+                </div>
+                <div class="powerups solver-actions">
+                  <button id="solve-button" type="button">自动求解</button>
+                  <button id="replay-button" type="button" disabled>播放回放</button>
+                </div>
+                <div class="replay-controls">
+                  <div class="replay-buttons">
+                    <button id="replay-prev-button" type="button" disabled>上一步</button>
+                    <button id="replay-step-button" type="button" disabled>下一步</button>
+                    <button id="replay-reset-button" type="button" disabled>回到开头</button>
+                  </div>
+                  <label class="speed-control" for="replay-speed">
+                    <span>回放速度</span>
+                    <input id="replay-speed" type="range" min="60" max="800" step="20" value="140" />
+                    <strong id="replay-speed-label">140ms</strong>
+                  </label>
+                  <p id="replay-status" class="replay-status">先自动求解，再开始回放。</p>
+                </div>
+              </section>
+
+              <section class="panel board-summary-panel">
+                <h2>局面统计</h2>
+                <div id="summary" class="summary-grid"></div>
+              </section>
+            </aside>
           </div>
         </section>
 
-        <aside class="sidebar">
-          <section class="panel">
-            <h2>道具</h2>
-            <div class="powerups">
-              <button id="undo-button" type="button">撤回</button>
-              <button id="remove-three-button" type="button">移出 3 张</button>
-              <button id="shuffle-button" type="button">洗牌</button>
-            </div>
-            <div class="powerups solver-actions">
-              <button id="solve-button" type="button">自动求解</button>
-              <button id="replay-button" type="button" disabled>播放回放</button>
-            </div>
-            <div class="replay-controls">
-              <div class="replay-buttons">
-                <button id="replay-prev-button" type="button" disabled>上一步</button>
-                <button id="replay-step-button" type="button" disabled>下一步</button>
-                <button id="replay-reset-button" type="button" disabled>回到开头</button>
-              </div>
-              <label class="speed-control" for="replay-speed">
-                <span>回放速度</span>
-                <input id="replay-speed" type="range" min="60" max="800" step="20" value="140" />
-                <strong id="replay-speed-label">140ms</strong>
-              </label>
-              <p id="replay-status" class="replay-status">先自动求解，再开始回放。</p>
-            </div>
-          </section>
-
-          <section class="panel">
-            <h2>局面统计</h2>
-            <div id="summary" class="summary-grid"></div>
-          </section>
-
+        <aside class="sidebar aux-sidebar">
           <section class="panel">
             <h2>难度评估</h2>
             <div id="difficulty-summary" class="summary-grid"></div>
@@ -122,6 +144,6 @@
       </main>
     </div>
 
-    <script type="module" src="./app.js"></script>
+    <script src="./bundle.js"></script>
   </body>
 </html>

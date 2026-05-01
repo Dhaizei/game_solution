@@ -16,6 +16,15 @@ const TILE_COLORS = [
   "#b7e4c7",
 ];
 
+const TILE_IMAGE_PATHS = Array.from(
+  { length: 15 },
+  (_, index) => `./assets/tile-images/type-${String(index + 1).padStart(2, "0")}.png`,
+);
+
+const DEFAULT_OCCLUSION_FOOTPRINT = 4.1;
+const DEFAULT_OCCLUSION_MAX_LAYER_GAP = 2;
+const DEFAULT_OCCLUSION_SAMPLE_GRID = 6;
+
 function mulberry32(seed) {
   let value = seed >>> 0;
   return function random() {
@@ -44,6 +53,116 @@ function toNumberMap(record) {
   return next;
 }
 
+function readLevelTiles(levelJson) {
+  const tiles = [];
+  for (const [layerKey, layerTiles] of Object.entries(levelJson.levelData)) {
+    for (const sourceTile of layerTiles) {
+      tiles.push({
+        blockId: sourceTile.blockId,
+        layer: Number(sourceTile.layerNum ?? layerKey),
+        x: Number(sourceTile.rolNum),
+        y: Number(sourceTile.rowNum),
+        moldType: Number(sourceTile.moldType ?? 1),
+      });
+    }
+  }
+  return tiles;
+}
+
+function occlusionRect(tile, footprint) {
+  const half = footprint / 2;
+  return {
+    left: tile.x - half,
+    right: tile.x + half,
+    top: tile.y - half,
+    bottom: tile.y + half,
+  };
+}
+
+function intersectRects(left, right) {
+  const area = {
+    left: Math.max(left.left, right.left),
+    right: Math.min(left.right, right.right),
+    top: Math.max(left.top, right.top),
+    bottom: Math.min(left.bottom, right.bottom),
+  };
+  return area.right > area.left && area.bottom > area.top ? area : null;
+}
+
+function rectContainsPoint(rect, x, y) {
+  return x > rect.left && x < rect.right && y > rect.top && y < rect.bottom;
+}
+
+function hasUncoveredContactArea(area, blockerRects, sampleGrid) {
+  // A higher tile is a direct blocker if some part of its overlap is not already
+  // occupied by an intermediate layer. Sampling works well for the half-step grid
+  // used by the original level data while keeping generation simple and fast.
+  for (let xIndex = 1; xIndex <= sampleGrid; xIndex += 1) {
+    for (let yIndex = 1; yIndex <= sampleGrid; yIndex += 1) {
+      const x = area.left + ((area.right - area.left) * xIndex) / (sampleGrid + 1);
+      const y = area.top + ((area.bottom - area.top) * yIndex) / (sampleGrid + 1);
+      if (!blockerRects.some((rect) => rectContainsPoint(rect, x, y))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function generateOcclusionFromLevel(levelJson, options = {}) {
+  const footprint = options.footprint ?? DEFAULT_OCCLUSION_FOOTPRINT;
+  const maxLayerGap = options.maxLayerGap ?? DEFAULT_OCCLUSION_MAX_LAYER_GAP;
+  const sampleGrid = options.sampleGrid ?? DEFAULT_OCCLUSION_SAMPLE_GRID;
+  const tiles = readLevelTiles(levelJson);
+  const rectsById = new Map(
+    tiles.map((tile) => [tile.blockId, occlusionRect(tile, footprint)]),
+  );
+  const occlusionMap = {};
+
+  for (const lowerTile of tiles) {
+    const coveredBy = [];
+    const lowerRect = rectsById.get(lowerTile.blockId);
+
+    for (const upperTile of tiles) {
+      const layerGap = upperTile.layer - lowerTile.layer;
+      if (layerGap <= 0 || layerGap > maxLayerGap) continue;
+
+      const overlap = intersectRects(lowerRect, rectsById.get(upperTile.blockId));
+      if (!overlap) continue;
+
+      const blockerRects = tiles
+        .filter(
+          (tile) =>
+            tile.layer > lowerTile.layer &&
+            tile.layer < upperTile.layer &&
+            intersectRects(rectsById.get(tile.blockId), overlap),
+        )
+        .map((tile) => rectsById.get(tile.blockId));
+
+      if (hasUncoveredContactArea(overlap, blockerRects, sampleGrid)) {
+        coveredBy.push(upperTile);
+      }
+    }
+
+    if (coveredBy.length > 0) {
+      occlusionMap[lowerTile.blockId] = coveredBy
+        .sort((left, right) => {
+          if (left.layer !== right.layer) return left.layer - right.layer;
+          if (left.y !== right.y) return left.y - right.y;
+          if (left.x !== right.x) return left.x - right.x;
+          return left.blockId - right.blockId;
+        })
+        .map((tile) => tile.blockId);
+    }
+  }
+
+  return Object.fromEntries(
+    Object.entries(occlusionMap).sort(
+      ([left], [right]) => Number(left) - Number(right),
+    ),
+  );
+}
+
 function buildTileTypePool(blockTypeData) {
   const pool = [];
   const entries = Object.entries(blockTypeData).sort(
@@ -63,7 +182,7 @@ function buildTiles(levelJson, occlusionJson, seed) {
   const orderedTiles = [];
   const tilesByLayer = {};
   const coversMap = {};
-  const coveredByMap = toNumberMap(occlusionJson);
+  const coveredByMap = toNumberMap(occlusionJson ?? generateOcclusionFromLevel(levelJson));
   const typePool = shuffle(buildTileTypePool(levelJson.blockTypeData), seed);
 
   for (const [layerKey, layerTiles] of Object.entries(levelJson.levelData)) {
@@ -73,7 +192,12 @@ function buildTiles(levelJson, occlusionJson, seed) {
       return left.rolNum - right.rolNum;
     });
     tilesByLayer[layer] = sorted.map((tile) => tile.blockId);
-    orderedTiles.push(...sorted);
+    orderedTiles.push(
+      ...sorted.map((tile) => ({
+        ...tile,
+        layerNum: Number(tile.layerNum ?? layer),
+      })),
+    );
   }
 
   if (orderedTiles.length !== typePool.length) {
@@ -406,6 +530,10 @@ export function getTileDebugInfo(state, tileId) {
 
 export function getTileColor(tileType) {
   return TILE_COLORS[(tileType - 1) % TILE_COLORS.length];
+}
+
+export function getTileImage(tileType) {
+  return TILE_IMAGE_PATHS[(tileType - 1) % TILE_IMAGE_PATHS.length];
 }
 
 export function getTileLabel(tileType) {

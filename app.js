@@ -6,6 +6,7 @@ import {
   getLayerCounts,
   getTileColor,
   getTileDebugInfo,
+  getTileImage,
   getTileLabel,
   getTypeCounts,
   getVisibleTiles,
@@ -13,8 +14,9 @@ import {
   restoreStashTile,
   selectTile,
 } from "./game-core.mjs";
-import { analyzeStaticDifficulty } from "./difficulty.mjs";
-import { describeAction } from "./solver.mjs";
+import { analyzeStaticDifficulty, compareSeeds, runDifficultyRollouts } from "./difficulty.mjs";
+import { describeAction, solveLevel } from "./solver.mjs";
+import { LEVEL_900071, OCCLUSION_900071 } from "./data/900071-data.mjs";
 
 const DATA_PATHS = {
   level: "./data/900071.json",
@@ -34,6 +36,7 @@ const typeListElement = document.querySelector("#type-list");
 const inspectorElement = document.querySelector("#inspector");
 const statusTextElement = document.querySelector("#status-text");
 const slotCaptionElement = document.querySelector("#slot-caption");
+const projectionButtons = document.querySelectorAll(".projection-button");
 const modeButtons = document.querySelectorAll(".mode-button");
 const restartButton = document.querySelector("#restart-button");
 const seedButton = document.querySelector("#seed-button");
@@ -48,9 +51,15 @@ const replayResetButton = document.querySelector("#replay-reset-button");
 const replaySpeedInput = document.querySelector("#replay-speed");
 const replaySpeedLabel = document.querySelector("#replay-speed-label");
 const replayStatusElement = document.querySelector("#replay-status");
+const boardReplayHudElement = document.querySelector("#board-replay-hud");
+const boardReplayStepElement = document.querySelector("#board-replay-step");
+const boardReplayNextElement = document.querySelector("#board-replay-next");
+const boardReplayPrevButton = document.querySelector("#board-replay-prev-button");
+const boardReplayNextButton = document.querySelector("#board-replay-next-button");
 
 const uiState = {
   renderMode: "normal",
+  projectionMode: "flat",
   inspectedTileId: null,
   seed: 900071,
   solving: false,
@@ -78,6 +87,7 @@ let solverWorker;
 let solverRequestId = 0;
 let difficultyRequestId = 0;
 let seedCompareRequestId = 0;
+let lastRightClickReplayAt = 0;
 
 function nextFrame() {
   return new Promise((resolve) => {
@@ -95,6 +105,33 @@ async function fetchJson(path) {
     throw new Error(`Failed to load ${path}`);
   }
   return response.json();
+}
+
+async function fetchOptionalJson(path) {
+  try {
+    const response = await fetch(path);
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`Failed to load ${path}`);
+    }
+    return await response.json();
+  } catch (error) {
+    if (error instanceof TypeError) return null;
+    throw error;
+  }
+}
+
+async function loadLevelData() {
+  try {
+    const fetchedLevel = await fetchJson(DATA_PATHS.level);
+    const fetchedOcclusion = await fetchOptionalJson(DATA_PATHS.occlusion);
+    return [fetchedLevel, fetchedOcclusion];
+  } catch (error) {
+    if (window.location.protocol === "file:" || error instanceof TypeError) {
+      return [LEVEL_900071, OCCLUSION_900071];
+    }
+    throw error;
+  }
 }
 
 function clearReplayTimer() {
@@ -129,13 +166,13 @@ function updateDifficulty() {
   uiState.difficulty.seedCompare = null;
   uiState.difficulty.loading = true;
   difficultyRequestId += 1;
-  solverWorker.postMessage({
+  postSolverMessage({
     type: "analyzeDifficulty",
     requestId: difficultyRequestId,
     state: cloneLevelState(state),
   });
   seedCompareRequestId += 1;
-  solverWorker.postMessage({
+  postSolverMessage({
     type: "compareSeeds",
     requestId: seedCompareRequestId,
     state: cloneLevelState(state),
@@ -277,18 +314,64 @@ function canUseReplayMouseShortcut() {
   return uiState.solutionActions.length > 0 && !uiState.solving;
 }
 
+function isInsideBoardSidePanel(event) {
+  return Boolean(event.target.closest?.(".board-side-panel"));
+}
+
+function runReplayRightClickShortcut(event) {
+  if (!canUseReplayMouseShortcut()) return;
+  event.preventDefault();
+  event.stopPropagation();
+
+  const now = Date.now();
+  if (now - lastRightClickReplayAt < 180) return;
+  lastRightClickReplayAt = now;
+  stepReplayForward();
+}
+
 function handleReplayLeftClick(event) {
-  if (!canUseReplayMouseShortcut() || !uiState.replay.active) return;
+  if (
+    !canUseReplayMouseShortcut() ||
+    !uiState.replay.active ||
+    isInsideBoardSidePanel(event)
+  ) {
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
   stepReplayBackward();
 }
 
-function handleReplayRightClick(event) {
+function handleReplayMouseDown(event) {
+  if (event.button !== 2) return;
+  runReplayRightClickShortcut(event);
+}
+
+function handleReplayPointerDown(event) {
+  if (event.button !== 2 && event.buttons !== 2) return;
+  runReplayRightClickShortcut(event);
+}
+
+function handleReplayAuxClick(event) {
+  if (event.button !== 2) return;
+  runReplayRightClickShortcut(event);
+}
+
+function handleReplayContextMenu(event) {
   if (!canUseReplayMouseShortcut()) return;
-  event.preventDefault();
-  event.stopPropagation();
-  stepReplayForward();
+  runReplayRightClickShortcut(event);
+}
+
+function handleReplayKeyDown(event) {
+  if (!canUseReplayMouseShortcut()) return;
+  if (event.target.closest?.("input, textarea, select, button")) return;
+  if (event.key === "ArrowRight") {
+    event.preventDefault();
+    stepReplayForward();
+  } else if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    stepReplayBackward();
+  }
 }
 
 function resetReplayToStart() {
@@ -313,7 +396,7 @@ async function runSolver() {
 
   solverRequestId += 1;
   const requestId = solverRequestId;
-  solverWorker.postMessage({
+  postSolverMessage({
     type: "solve",
     requestId,
     state: cloneLevelState(state),
@@ -321,52 +404,158 @@ async function runSolver() {
 }
 
 function ensureSolverWorker() {
-  if (solverWorker) return;
-  solverWorker = new Worker("./solver-worker.js", { type: "module" });
-  solverWorker.addEventListener("message", (event) => {
-    const { type, requestId, progress, rounds, payload } = event.data ?? {};
-    if (type === "difficultyResult") {
-      if (requestId !== difficultyRequestId) return;
-      uiState.difficulty.rollout = payload;
-      uiState.difficulty.loading = false;
-      render();
-      return;
-    }
+  if (solverWorker !== undefined) return;
 
-    if (type === "seedCompareResult") {
-      if (requestId !== seedCompareRequestId) return;
-      uiState.difficulty.seedCompare = payload;
-      render();
-      return;
-    }
+  if (window.location.protocol === "file:") {
+    solverWorker = null;
+    return;
+  }
 
-    if (requestId !== solverRequestId) return;
+  try {
+    solverWorker = new Worker("./solver-worker.js", { type: "module" });
+    solverWorker.addEventListener("message", (event) => {
+      handleWorkerMessageData(event.data ?? {});
+    });
+  } catch (error) {
+    solverWorker = null;
+  }
+}
 
-    if (type === "progress") {
-      uiState.solutionMeta = {
-        status: `第 ${rounds} 轮搜索中：深度 ${progress.depth}，frontier ${progress.frontier}，当前最好已消 ${progress.bestRemoved}`,
-      };
-      render();
-      return;
-    }
+function handleWorkerMessageData(data) {
+  const { type, requestId, progress, rounds, payload } = data;
+  if (type === "difficultyResult") {
+    if (requestId !== difficultyRequestId) return;
+    uiState.difficulty.rollout = payload;
+    uiState.difficulty.loading = false;
+    render();
+    return;
+  }
 
-    if (type === "result") {
-      uiState.solving = false;
-      uiState.solutionActions = payload.actions;
-      resetReplayState();
-      uiState.solutionMeta = {
-        status:
-          payload.result === "win"
-            ? `已找到完整通关路径，共 ${payload.actions.length} 步`
-            : payload.result === "lose"
-              ? `已自动推演到失败局面，共 ${payload.actions.length} 步，已消 ${payload.removed}`
-              : payload.stalled
-                ? `自动接力搜索已卡住：共 ${payload.actions.length} 步，当前已消 ${payload.removed}`
-                : `自动接力搜索结束：共 ${payload.actions.length} 步，当前已消 ${payload.removed}`,
-        preview: payload.actions.slice(0, 8).map(describeAction),
-      };
-      render();
-    }
+  if (type === "seedCompareResult") {
+    if (requestId !== seedCompareRequestId) return;
+    uiState.difficulty.seedCompare = payload;
+    render();
+    return;
+  }
+
+  if (requestId !== solverRequestId) return;
+
+  if (type === "progress") {
+    uiState.solutionMeta = {
+      status: `第 ${rounds} 轮搜索中：深度 ${progress.depth}，frontier ${progress.frontier}，当前最好已消 ${progress.bestRemoved}`,
+    };
+    render();
+    return;
+  }
+
+  if (type === "result") {
+    uiState.solving = false;
+    uiState.solutionActions = payload.actions;
+    resetReplayState();
+    uiState.solutionMeta = {
+      status:
+        payload.result === "win"
+          ? `已找到完整通关路径，共 ${payload.actions.length} 步`
+          : payload.result === "lose"
+            ? `已自动推演到失败局面，共 ${payload.actions.length} 步，已消 ${payload.removed}`
+            : payload.stalled
+              ? `自动接力搜索已卡住：共 ${payload.actions.length} 步，当前已消 ${payload.removed}`
+              : `自动接力搜索结束：共 ${payload.actions.length} 步，当前已消 ${payload.removed}`,
+      preview: payload.actions.slice(0, 8).map(describeAction),
+    };
+    render();
+  }
+}
+
+function postSolverMessage(message) {
+  if (solverWorker) {
+    solverWorker.postMessage(message);
+    return;
+  }
+
+  window.setTimeout(() => {
+    runLocalSolverTask(message).catch((error) => {
+      if (message.type === "solve") {
+        uiState.solving = false;
+        uiState.solutionMeta = {
+          status: `自动求解失败：${error.message}`,
+        };
+        render();
+      }
+    });
+  }, 0);
+}
+
+async function runLocalSolverTask(message) {
+  const { type, requestId } = message;
+  if (type === "analyzeDifficulty") {
+    const payload = runDifficultyRollouts(message.state, {
+      trials: 36,
+      maxSteps: 180,
+      seed: message.state.rngSeed,
+    });
+    handleWorkerMessageData({
+      type: "difficultyResult",
+      requestId,
+      payload,
+    });
+    return;
+  }
+
+  if (type === "compareSeeds") {
+    const payload = compareSeeds(message.levelJson, message.occlusionJson, {
+      baseSeed: message.state.rngSeed,
+      seedCount: 18,
+      trialsPerSeed: 8,
+      maxSteps: 120,
+    });
+    handleWorkerMessageData({
+      type: "seedCompareResult",
+      requestId,
+      payload,
+    });
+    return;
+  }
+
+  if (type !== "solve") return;
+
+  const simulatedState = message.state;
+  const result = await solveLevel(simulatedState, {
+    beamWidth: 300,
+    maxDepth: 100,
+    maxVisibleMoves: 10,
+    maxStashMoves: 5,
+    removeAtSlot: 6,
+    relayRounds: 6,
+    shuffleAfter: 120,
+    shuffleSeedCount: 4,
+    progressEvery: 10,
+    onProgress: async (progress) => {
+      handleWorkerMessageData({
+        type: "progress",
+        requestId,
+        rounds: progress.round,
+        progress,
+      });
+      await nextFrame();
+    },
+  });
+
+  for (const action of result.actions) {
+    applyActionToState(simulatedState, action);
+    if (simulatedState.result !== "playing") break;
+  }
+
+  handleWorkerMessageData({
+    type: "result",
+    requestId,
+    payload: {
+      actions: result.actions,
+      rounds: result.rounds,
+      stalled: result.state.result === "playing",
+      result: simulatedState.result,
+      removed: simulatedState.removedTileIds.length,
+    },
   });
 }
 
@@ -378,15 +567,27 @@ function boardMetrics() {
   const maxY = Math.max(...tiles.map((tile) => tile.y));
   const scaleX = 11;
   const scaleY = 8;
-  const lift = 8;
+  const lift = uiState.projectionMode === "stack" ? 8 : 0;
+  const layerDrift = uiState.projectionMode === "stack" ? 2 : 0;
+  const topPadding = uiState.projectionMode === "stack" ? 112 : 34;
+  const gameplayWidth =
+    (maxX - minX) * scaleX +
+    120 +
+    (uiState.projectionMode === "stack" ? 46 : 0);
+  const rightControlLaneWidth = 350;
+  const frameInnerWidth = Math.max(0, boardFrameElement.clientWidth - 32);
   return {
     minX,
     minY,
     scaleX,
     scaleY,
     lift,
-    width: (maxX - minX) * scaleX + 120,
-    height: (maxY - minY) * scaleY + 220,
+    layerDrift,
+    topPadding,
+    width: Math.max(gameplayWidth + rightControlLaneWidth, frameInnerWidth),
+    height:
+      (maxY - minY) * scaleY +
+      (uiState.projectionMode === "stack" ? 220 : 130),
   };
 }
 
@@ -394,6 +595,8 @@ function renderBoard() {
   const metrics = boardMetrics();
   boardElement.style.width = `${metrics.width}px`;
   boardElement.style.height = `${metrics.height}px`;
+  boardElement.classList.toggle("is-flat-projection", uiState.projectionMode === "flat");
+  boardElement.classList.toggle("is-stack-projection", uiState.projectionMode === "stack");
   boardElement.innerHTML = "";
 
   const tiles = Object.values(state.tilesById)
@@ -409,18 +612,27 @@ function renderBoard() {
     const replayLocked = uiState.replay.active;
     const uncovered = tile.remainingCoverCount === 0 && state.result === "playing";
     const clickable = uncovered && !replayLocked;
-    const left = (tile.x - metrics.minX) * metrics.scaleX + tile.layer * 2;
-    const top = (tile.y - metrics.minY) * metrics.scaleY - tile.layer * metrics.lift + 112;
+    const nextAction = uiState.solutionActions[uiState.replay.index];
+    const isNextReplayTile =
+      uiState.replay.active && nextAction?.kind === "pick" && nextAction.tileId === tile.blockId;
+    const left = (tile.x - metrics.minX) * metrics.scaleX + tile.layer * metrics.layerDrift;
+    const top =
+      (tile.y - metrics.minY) * metrics.scaleY -
+      tile.layer * metrics.lift +
+      metrics.topPadding;
     const label = getTileLabel(tile.tileType);
 
     button.type = "button";
     button.className = "tile";
+    if (uiState.renderMode === "normal") button.classList.add("is-normal-view");
     if (!uncovered) button.classList.add("is-hidden");
     if (uiState.renderMode === "clickable" && clickable) button.classList.add("is-clickable");
     if (uiState.inspectedTileId === tile.blockId) button.classList.add("is-inspected");
+    if (isNextReplayTile) button.classList.add("is-next-step");
     button.style.left = `${left}px`;
     button.style.top = `${top}px`;
     button.style.zIndex = String(tile.layer * 100 + tile.y);
+    button.style.setProperty("--tile-accent", getTileColor(tile.tileType));
     button.style.background = `linear-gradient(180deg, rgba(255,255,255,0.98), ${getTileColor(tile.tileType)})`;
 
     const modeBody =
@@ -432,11 +644,12 @@ function renderBoard() {
 
     button.innerHTML = `
       <div class="tile-face">
+        <img class="tile-art" src="${getTileImage(tile.tileType)}" alt="${label}" draggable="false">
         <div class="tile-topline">
           <span>#${tile.blockId}</span>
           <span>M${tile.moldType}</span>
         </div>
-        <div class="tile-label">${modeBody}</div>
+        <div class="tile-label${uiState.renderMode === "normal" ? "" : " is-debug-label"}">${modeBody}</div>
         <div class="tile-footer">${
           replayLocked && tile.remainingCoverCount === 0
             ? "回放中"
@@ -468,10 +681,13 @@ function renderTray(target, tileIds, options = {}) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "tray-tile";
+    button.classList.add("is-normal-view");
+    button.style.setProperty("--tile-accent", getTileColor(tile.tileType));
     button.style.background = `linear-gradient(180deg, rgba(255,255,255,0.98), ${getTileColor(tile.tileType)})`;
     if (!canRestore) button.disabled = true;
     button.innerHTML = `
       <div class="tile-face">
+        <img class="tile-art" src="${getTileImage(tile.tileType)}" alt="${getTileLabel(tile.tileType)}" draggable="false">
         <div class="tile-topline">
           <span>#${tile.blockId}</span>
           <span>L${tile.layer}</span>
@@ -656,6 +872,33 @@ function renderInspector() {
   `;
 }
 
+function renderBoardReplayHud() {
+  const actionCount = uiState.solutionActions.length;
+  const hasSolution = actionCount > 0;
+  const replay = uiState.replay;
+  const nextAction = hasSolution ? uiState.solutionActions[replay.index] : null;
+
+  boardReplayHudElement.classList.toggle("is-hidden", uiState.solving || !hasSolution);
+  if (!hasSolution) {
+    boardReplayStepElement.textContent = "0/0";
+    boardReplayNextElement.textContent = "先自动求解";
+    return;
+  }
+
+  boardReplayStepElement.textContent = `STEP ${replay.index}/${actionCount}`;
+  boardReplayNextElement.textContent = nextAction
+    ? describeAction(nextAction)
+    : state.result === "win"
+      ? "已通关"
+      : "已经到达回放末尾";
+
+  boardReplayPrevButton.disabled = uiState.solving || replay.index <= 0;
+  boardReplayNextButton.disabled =
+    uiState.solving ||
+    replay.index >= actionCount ||
+    (replay.active && state.result !== "playing");
+}
+
 function renderReplayControls() {
   const actionCount = uiState.solutionActions.length;
   const hasSolution = actionCount > 0;
@@ -685,15 +928,16 @@ function renderReplayControls() {
 
   replaySpeedInput.value = String(replay.delay);
   replaySpeedLabel.textContent = `${replay.delay}ms`;
+  renderBoardReplayHud();
 
   if (!hasSolution) {
     replayStatusElement.textContent = "先自动求解，再开始回放。";
   } else if (replay.active) {
     replayStatusElement.textContent = `回放 ${
       replay.playing ? "播放中" : "已暂停"
-    }：第 ${replay.index}/${actionCount} 步。${nextText} 棋盘右键下一步，左键上一步。`;
+    }：第 ${replay.index}/${actionCount} 步。${nextText} 棋盘右键/双指点按下一步，左键上一步。`;
   } else {
-    replayStatusElement.textContent = `已准备好 ${actionCount} 步通关路线，可以播放、单步查看，或在棋盘上右键走下一步。`;
+    replayStatusElement.textContent = `已准备好 ${actionCount} 步通关路线，可以播放、单步查看，或在棋盘上右键/双指点按走下一步。`;
   }
 }
 
@@ -742,6 +986,16 @@ function render() {
 }
 
 function bindEvents() {
+  for (const button of projectionButtons) {
+    button.addEventListener("click", () => {
+      uiState.projectionMode = button.dataset.projection;
+      projectionButtons.forEach((item) =>
+        item.classList.toggle("is-active", item === button),
+      );
+      render();
+    });
+  }
+
   for (const button of modeButtons) {
     button.addEventListener("click", () => {
       uiState.renderMode = button.dataset.mode;
@@ -776,6 +1030,12 @@ function bindEvents() {
   replayStepButton.addEventListener("click", () => {
     stepReplayForward();
   });
+  boardReplayPrevButton.addEventListener("click", () => {
+    stepReplayBackward();
+  });
+  boardReplayNextButton.addEventListener("click", () => {
+    stepReplayForward();
+  });
   replayResetButton.addEventListener("click", () => {
     resetReplayToStart();
   });
@@ -784,14 +1044,16 @@ function bindEvents() {
     renderReplayControls();
   });
   boardFrameElement.addEventListener("click", handleReplayLeftClick, true);
-  boardFrameElement.addEventListener("contextmenu", handleReplayRightClick);
+  boardFrameElement.addEventListener("mousedown", handleReplayMouseDown, true);
+  boardFrameElement.addEventListener("pointerdown", handleReplayPointerDown, true);
+  boardFrameElement.addEventListener("auxclick", handleReplayAuxClick, true);
+  boardFrameElement.addEventListener("contextmenu", handleReplayContextMenu, true);
+  document.addEventListener("contextmenu", handleReplayContextMenu, true);
+  document.addEventListener("keydown", handleReplayKeyDown);
 }
 
 async function bootstrap() {
-  [levelJson, occlusionJson] = await Promise.all([
-    fetchJson(DATA_PATHS.level),
-    fetchJson(DATA_PATHS.occlusion),
-  ]);
+  [levelJson, occlusionJson] = await loadLevelData();
   ensureSolverWorker();
   bindEvents();
   initLevel(uiState.seed);
