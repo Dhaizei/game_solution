@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>900071 关卡复刻</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Sheep Clone</p>
+          <h1>900071 关卡复刻</h1>
+          <p class="subtitle">
+            直接读取真值关卡与遮挡数据，复刻单关可玩原型。
+          </p>
+        </div>
+        <div class="topbar-actions">
+          <button id="restart-button" type="button">重新开始</button>
+          <button id="seed-button" type="button">换种子</button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="play-area">
+          <div class="board-toolbar">
+            <div id="status-text" class="status-text"></div>
+            <div class="debug-toggles">
+              <button class="mode-button is-active" data-mode="normal" type="button">
+                普通视图
+              </button>
+              <button class="mode-button" data-mode="layer" type="button">
+                层编号
+              </button>
+              <button class="mode-button" data-mode="clickable" type="button">
+                可点高亮
+              </button>
+              <button class="mode-button" data-mode="cover" type="button">
+                遮挡计数
+              </button>
+            </div>
+          </div>
+          <div id="board-frame" class="board-frame">
+            <div id="board" class="board"></div>
+          </div>
+          <div class="lower-zones">
+            <section class="tray-section">
+              <div class="section-heading">
+                <h2>暂存区</h2>
+                <p>“移出 3 张” 会把卡牌移到这里，点击可放回槽位。</p>
+              </div>
+              <div id="stash" class="card-row stash-row"></div>
+            </section>
+            <section class="tray-section">
+              <div class="section-heading">
+                <h2>7 格槽位</h2>
+                <p id="slot-caption">凑齐 3 个相同花色会自动消除。</p>
+              </div>
+              <div id="slot" class="card-row slot-row"></div>
+            </section>
+          </div>
+        </section>
+
+        <aside class="sidebar">
+          <section class="panel">
+            <h2>道具</h2>
+            <div class="powerups">
+              <button id="undo-button" type="button">撤回</button>
+              <button id="remove-three-button" type="button">移出 3 张</button>
+              <button id="shuffle-button" type="button">洗牌</button>
+            </div>
+            <div class="powerups solver-actions">
+              <button id="solve-button" type="button">自动求解</button>
+              <button id="replay-button" type="button" disabled>播放回放</button>
+            </div>
+            <div class="replay-controls">
+              <div class="replay-buttons">
+                <button id="replay-prev-button" type="button" disabled>上一步</button>
+                <button id="replay-step-button" type="button" disabled>下一步</button>
+                <button id="replay-reset-button" type="button" disabled>回到开头</button>
+              </div>
+              <label class="speed-control" for="replay-speed">
+                <span>回放速度</span>
+                <input id="replay-speed" type="range" min="60" max="800" step="20" value="140" />
+                <strong id="replay-speed-label">140ms</strong>
+              </label>
+              <p id="replay-status" class="replay-status">先自动求解，再开始回放。</p>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2>局面统计</h2>
+            <div id="summary" class="summary-grid"></div>
+          </section>
+
+          <section class="panel">
+            <h2>难度评估</h2>
+            <div id="difficulty-summary" class="summary-grid"></div>
+            <div id="difficulty-note" class="difficulty-note"></div>
+          </section>
+
+          <section class="panel">
+            <h2>调试面板</h2>
+            <div id="inspector" class="inspector">
+              <p>点击任意牌查看 blockId、层数和遮挡关系。</p>
+            </div>
+            <div class="debug-list-wrap">
+              <h3>当前可点击块</h3>
+              <ul id="visible-list" class="debug-list"></ul>
+            </div>
+            <div class="debug-list-wrap">
+              <h3>各层剩余块数</h3>
+              <ul id="layer-list" class="debug-list"></ul>
+            </div>
+            <div class="debug-list-wrap">
+              <h3>各花色剩余块数</h3>
+              <ul id="type-list" class="debug-list"></ul>
+            </div>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
